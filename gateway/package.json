@@ -1,0 +1,1 @@
+{"dependencies":{"express":"^4.19.2"},"description":"Small Node.js/Express API gateway + notification service for the portfolio monorepo (demo).","main":"src/server.js","name":"portfolio-api-gateway","scripts":{"start":"node src/server.js","test":"node --test test/gateway.test.js"},"type":"commonjs","version":"1.0.0"}
