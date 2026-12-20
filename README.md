@@ -283,3 +283,4 @@ AI learning demo (learning focus, **not** production experience):
 - 🛠️ Skills: Django, Flask, FastAPI, REST APIs, PostgreSQL/MySQL, AWS, microservices, AI/ML automation (NLP, OCR, computer vision)
 
 > Portfolio project with sample data only — no employer code or data.
+
