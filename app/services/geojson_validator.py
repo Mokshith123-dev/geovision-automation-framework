@@ -8,6 +8,8 @@ from __future__ import annotations
 
 from typing import Any, Iterable
 
+from .geo_math import coordinate_precision, find_duplicates, pairwise_distances, route_length_km
+
 SUPPORTED_GEOMETRIES = {"Point", "LineString", "Polygon", "MultiPoint", "MultiLineString", "MultiPolygon"}
 
 
@@ -61,6 +63,9 @@ def validate_geojson(data: Any) -> dict:
     geometry_types: set[str] = set()
     unnamed = 0
     bad_geometry = 0
+    named_points: list[dict] = []
+    routes: list[dict] = []
+    missing_layer = 0
 
     for feature in features:
         if not isinstance(feature, dict):
@@ -81,6 +86,16 @@ def validate_geojson(data: Any) -> dict:
             unnamed += 1
         if props.get("layer"):
             layers.add(str(props["layer"]))
+        else:
+            missing_layer += 1
+        coords = geometry.get("coordinates")
+        if gtype == "Point" and name and isinstance(coords, (list, tuple)) and len(coords) >= 2:
+            named_points.append({"name": str(name), "coordinates": [coords[0], coords[1]],
+                                 "layer": props.get("layer"), "category": props.get("category")})
+        if gtype == "LineString" and isinstance(coords, list) and len(coords) >= 2:
+            routes.append({"name": str(name or "unnamed route"),
+                           "length_km": round(route_length_km(coords), 3),
+                           "segments": len(coords) - 1})
 
     check("geometry_types_supported", bad_geometry == 0 and bool(geometry_types),
           f"Geometry types: {sorted(geometry_types) or 'none'}; unsupported/missing: {bad_geometry}.")
@@ -108,6 +123,31 @@ def validate_geojson(data: Any) -> dict:
           f"{len(placemark_names)} named placemark(s), {unnamed} unnamed.")
     check("layers_present", len(layers) > 0,
           f"Layers: {sorted(layers) or 'none declared'}.")
+    check("layer_completeness", missing_layer == 0 and bool(features),
+          f"{len(features) - missing_layer}/{len(features)} feature(s) declare a layer.")
+
+    duplicates = find_duplicates(placemark_names, [p["coordinates"] for p in named_points])
+    check("no_duplicate_placemarks",
+          not duplicates["duplicate_names"] and not duplicates["duplicate_coordinates"],
+          f"Duplicate names: {duplicates['duplicate_names'] or 'none'}; "
+          f"duplicate coordinates: {duplicates['duplicate_coordinates'] or 'none'}.")
+
+    precision = coordinate_precision(positions)
+    check("coordinate_precision", precision["min_decimal_places"] >= 2,
+          f"Coordinate precision min {precision['min_decimal_places']} / "
+          f"max {precision['max_decimal_places']} decimal places "
+          f"(average {precision['average_decimal_places']}).")
+
+    distances = pairwise_distances(named_points)
+    check("placemark_distances_computed", len(distances) > 0,
+          (f"Nearest: {distances[0]['from']} → {distances[0]['to']} "
+           f"{distances[0]['distance_km']} km; farthest: {distances[-1]['from']} → "
+           f"{distances[-1]['to']} {distances[-1]['distance_km']} km (Haversine).")
+          if distances else "Fewer than two named point placemarks.")
+
+    check("route_length_computed", all(r["length_km"] > 0 for r in routes),
+          "; ".join(f"{r['name']}: {r['length_km']} km over {r['segments']} segment(s)"
+                    for r in routes) or "No LineString routes in dataset.")
 
     summary = {
         "feature_count": len(features),
@@ -116,5 +156,10 @@ def validate_geojson(data: Any) -> dict:
         "placemarks": placemark_names,
         "layers": sorted(layers),
         "bbox": [round(v, 6) for v in bbox] if bbox else None,
+        "named_points": named_points,
+        "distances_km": distances,
+        "routes": routes,
+        "duplicates": duplicates,
+        "coordinate_precision": precision,
     }
     return {"valid": all(c["passed"] for c in checks), "checks": checks, "summary": summary}
