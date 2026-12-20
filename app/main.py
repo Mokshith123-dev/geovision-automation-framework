@@ -16,14 +16,17 @@ from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Body, Depends, FastAPI, File, HTTPException, Query, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
 from .database import Base, make_engine, make_session_factory
 from .models import TestRun
+from .dashboard import render_dashboard
 from .schemas import (
+    DistanceOut,
+    DistanceRequest,
     HealthOut,
     ImageCompareResult,
     RunRequest,
@@ -33,7 +36,9 @@ from .schemas import (
     ValidationReport,
 )
 from .services.api_checks import SAMPLE_MAP_CONFIG, validate_map_config
+from .services.geo_math import haversine_km
 from .services.geojson_validator import validate_geojson
+from .services.report import render_run_report
 from .services.image_compare import compare_images, extract_image_text
 from .services.kml_validator import validate_kml
 from .services.runner import SAMPLES_DIR, run_sample_suite
@@ -87,41 +92,24 @@ def create_app(database_url: str | None = None, settings: Settings | None = None
         finally:
             session.close()
 
+    def _landmarks() -> dict:
+        data = json.loads((SAMPLES_DIR / "hyderabad_landmarks.geojson").read_text(encoding="utf-8"))
+        report = validate_geojson(data)
+        routes = []
+        for feature in data.get("features", []):
+            geom = feature.get("geometry") or {}
+            if geom.get("type") == "LineString":
+                routes.append({"name": (feature.get("properties") or {}).get("name"),
+                               "coordinates": geom.get("coordinates")})
+        summary = dict(report["summary"])
+        summary["routes_with_coordinates"] = routes
+        return {"validation": report, "summary": summary}
+
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def dashboard(db: Session = Depends(get_db)) -> str:
         runs = db.scalars(select(TestRun).order_by(TestRun.created_at.desc()).limit(10)).all()
-        total_checks = sum(r.total for r in runs)
-        passed_checks = sum(r.passed for r in runs)
-        rows = "".join(
-            f"<tr><td>{r.name}</td><td><span class='badge {r.status}'>{r.status}</span></td>"
-            f"<td>{r.passed}/{r.total} checks passed</td>"
-            f"<td>{r.created_at.strftime('%Y-%m-%d %H:%M UTC') if r.created_at else ''}</td></tr>"
-            for r in runs
-        ) or "<tr><td colspan='4'>No runs yet — POST to /runs to execute the sample suite.</td></tr>"
-        return f"""<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><title>{settings.app_name}</title>
-<style>
-body{{font-family:system-ui,sans-serif;margin:2rem auto;max-width:880px;padding:0 1rem;color:#17202a}}
-h1{{margin-bottom:.25rem}} .sub{{color:#5d6d7e;margin-top:0}}
-.cards{{display:flex;gap:.75rem;flex-wrap:wrap;margin:1.25rem 0}}
-.card{{background:#eaf4ec;border:1px solid #c8e2cd;border-radius:12px;padding:.9rem 1.2rem;text-align:center;min-width:110px}}
-.num{{font-size:1.7rem;font-weight:700;color:#1e6b34}}
-table{{width:100%;border-collapse:collapse}} th,td{{text-align:left;padding:.55rem .6rem;border-bottom:1px solid #e5e8e8}}
-.badge{{color:#fff;border-radius:999px;padding:.15rem .6rem;font-size:.85rem}}
-.badge.passed{{background:#1e6b34}} .badge.failed{{background:#b03a2e}}
-code{{background:#f4f6f7;padding:.1rem .35rem;border-radius:6px}}
-</style></head><body>
-<h1>{settings.app_name}</h1>
-<p class="sub">Geospatial automation testing with sample data: GeoJSON/KML validation,
-map API checks, tile image comparison. API docs at <a href="/docs">/docs</a>.</p>
-<div class="cards">
-<div class="card"><div class="num">{len(runs)}</div><div>recent runs</div></div>
-<div class="card"><div class="num">{passed_checks}/{total_checks}</div><div>checks passed</div></div>
-</div>
-<h2>Recent test runs</h2>
-<table><tr><th>Run</th><th>Status</th><th>Result</th><th>When</th></tr>{rows}</table>
-<p>Try it: <code>curl -X POST http://localhost:8000/runs -H "Content-Type: application/json" -d '{{}}'</code></p>
-</body></html>"""
+        data = _landmarks()
+        return render_dashboard(settings.app_name, runs, data["summary"], data["validation"])
 
     @app.get("/health", response_model=HealthOut, tags=["system"])
     def health() -> HealthOut:
@@ -138,6 +126,25 @@ map API checks, tile image comparison. API docs at <a href="/docs">/docs</a>.</p
             "datasets": sorted(p.name for p in SAMPLES_DIR.iterdir() if p.is_file()),
             "note": "Original sample data with public coordinates.",
         }
+
+    @app.get("/sample/landmarks", tags=["samples"])
+    def sample_landmarks() -> dict:
+        """Sample Hyderabad placemarks with distances, routes and validation."""
+        data = _landmarks()
+        return {"placemarks": data["summary"]["named_points"],
+                "distances_km": data["summary"]["distances_km"],
+                "routes": data["summary"]["routes"],
+                "bbox": data["summary"]["bbox"],
+                "validation": data["validation"]}
+
+    @app.post("/distance", response_model=DistanceOut, tags=["validation"])
+    def distance(request: DistanceRequest) -> DistanceOut:
+        """Haversine distance between two [longitude, latitude] positions."""
+        for coords in (request.from_coordinates, request.to_coordinates):
+            if not (-180 <= coords[0] <= 180 and -90 <= coords[1] <= 90):
+                raise HTTPException(status_code=422, detail="Coordinates out of range.")
+        return DistanceOut(distance_km=round(
+            haversine_km(request.from_coordinates, request.to_coordinates), 3))
 
     @app.post("/validate/geojson", response_model=ValidationReport, tags=["validation"])
     def validate_geojson_endpoint(payload: Any = Body(...)) -> ValidationReport:
@@ -180,23 +187,34 @@ map API checks, tile image comparison. API docs at <a href="/docs">/docs</a>.</p
         text, method = extract_image_text(data)
         return {"text": text, "method": method}
 
-    @app.post("/runs", response_model=TestRunOut, status_code=201, tags=["runs"])
-    def create_run(request: RunRequest = Body(default=RunRequest()),
-                   db: Session = Depends(get_db)) -> TestRunOut:
+    def _execute_and_store(name: str, db: Session) -> TestRun:
         results = run_sample_suite()
         passed = sum(1 for r in results if r["passed"])
         run = TestRun(
-            name=request.name,
+            name=name,
             status="passed" if passed == len(results) else "failed",
-            total=len(results),
-            passed=passed,
-            failed=len(results) - passed,
+            total=len(results), passed=passed, failed=len(results) - passed,
         )
         run.results = results
         db.add(run)
         db.commit()
         db.refresh(run)
-        return _run_out(run)
+        return run
+
+    @app.post("/runs", response_model=TestRunOut, status_code=201, tags=["runs"])
+    def create_run(request: RunRequest = Body(default=RunRequest()),
+                   db: Session = Depends(get_db)) -> TestRunOut:
+        return _run_out(_execute_and_store(request.name, db))
+
+    @app.post("/demo/seed", status_code=201, tags=["runs"])
+    def seed_demo_runs(count: int = Query(default=5, ge=1, le=10),
+                       db: Session = Depends(get_db)) -> dict:
+        """Seed demo history by actually executing the sample suite `count` times."""
+        runs = [_execute_and_store(f"Demo seed run {i + 1}", db) for i in range(count)]
+        return {"seeded_runs": len(runs),
+                "run_ids": [r.id for r in runs],
+                "checks_per_run": runs[0].total if runs else 0,
+                "note": "Each seeded run really executed the sample suite."}
 
     @app.get("/runs", response_model=list[TestRunSummary], tags=["runs"])
     def list_runs(limit: int = Query(default=50, ge=1, le=200),
@@ -213,11 +231,37 @@ map API checks, tile image comparison. API docs at <a href="/docs">/docs</a>.</p
             raise HTTPException(status_code=404, detail="Test run not found.")
         return _run_out(run)
 
+    @app.get("/runs/{run_id}/report.html", tags=["runs"])
+    def run_report_html(run_id: str, db: Session = Depends(get_db)) -> Response:
+        run = db.get(TestRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Test run not found.")
+        return Response(content=render_run_report(run), media_type="text/html",
+                        headers={"Content-Disposition":
+                                 f'attachment; filename="geovision-report-{run.id}.html"'})
+
+    @app.get("/runs/{run_id}/report.json", tags=["runs"])
+    def run_report_json(run_id: str, db: Session = Depends(get_db)) -> JSONResponse:
+        run = db.get(TestRun, run_id)
+        if run is None:
+            raise HTTPException(status_code=404, detail="Test run not found.")
+        payload = _run_out(run).model_dump(mode="json")
+        payload["pass_rate_percent"] = round(100 * run.passed / run.total, 2) if run.total else 0.0
+        return JSONResponse(content=payload,
+                            headers={"Content-Disposition":
+                                     f'attachment; filename="geovision-report-{run.id}.json"'})
+
     @app.get("/stats", response_model=StatsOut, tags=["system"])
     def stats(db: Session = Depends(get_db)) -> StatsOut:
-        runs = db.scalars(select(TestRun)).all()
+        runs = db.scalars(select(TestRun).order_by(TestRun.created_at.desc())).all()
         total_checks = sum(r.total for r in runs)
         passed_checks = sum(r.passed for r in runs)
+        trend = [{
+            "run_id": r.id, "name": r.name, "status": r.status,
+            "passed": r.passed, "total": r.total,
+            "pass_rate_percent": round(100.0 * r.passed / r.total, 2) if r.total else 0.0,
+            "created_at": r.created_at.isoformat() if r.created_at else None,
+        } for r in reversed(runs[:10])]
         return StatsOut(
             total_runs=len(runs),
             passed_runs=sum(1 for r in runs if r.status == "passed"),
@@ -225,6 +269,9 @@ map API checks, tile image comparison. API docs at <a href="/docs">/docs</a>.</p
             total_checks=total_checks,
             passed_checks=passed_checks,
             pass_rate_percent=round(100.0 * passed_checks / total_checks, 2) if total_checks else 0.0,
+            average_checks_per_run=round(total_checks / len(runs), 2) if runs else 0.0,
+            last_run_at=runs[0].created_at if runs else None,
+            trend=trend,
         )
 
     return app
