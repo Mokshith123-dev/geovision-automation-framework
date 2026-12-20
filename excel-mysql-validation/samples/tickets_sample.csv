@@ -1,0 +1,9 @@
+ticket_id,customer_email,issue_type,priority,amount,created_date
+TKT-2001,meera@example.com,login,high,0,2026-12-10
+TKT-2002,arjun@example.com,billing,medium,2499.50,2026-12-11
+TKT-1001,anita@example.com,login,high,0,2026-12-12
+TKT-2003,not-an-email,network,low,0,2026-12-12
+TKT-2004,kiran@example.com,hardware,urgent,500,2026-12-13
+TKT-2002,duplicate@example.com,billing,low,100,2026-12-13
+TKT-2005,,software,medium,0,2026-12-14
+TKT-2006,divya@example.com,software,critical,-50,14-12-2026
