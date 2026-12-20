@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Sample data with public coordinates, for demo purposes only. -->
+<kml xmlns="http://www.opengis.net/kml/2.2">
+  <Document>
+    <name>Hyderabad landmarks (sample)</name>
+    <Placemark>
+      <name>Charminar</name>
+      <description>Historic monument, old city.</description>
+      <Point><coordinates>78.4747,17.3616,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>Hussain Sagar</name>
+      <description>Lake between Hyderabad and Secunderabad.</description>
+      <Point><coordinates>78.4738,17.4239,0</coordinates></Point>
+    </Placemark>
+    <Placemark>
+      <name>Golconda Fort</name>
+      <description>Historic fort, western Hyderabad.</description>
+      <Point><coordinates>78.4011,17.3833,0</coordinates></Point>
+    </Placemark>
+  </Document>
+</kml>
