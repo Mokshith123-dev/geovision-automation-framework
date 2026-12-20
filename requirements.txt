@@ -1,0 +1,15 @@
+fastapi>=0.110
+uvicorn[standard]>=0.29
+SQLAlchemy>=2.0
+pydantic>=2.6
+python-multipart>=0.0.9
+Pillow>=10.3
+pytesseract>=0.3.10
+psycopg2-binary>=2.9
+pandas>=2.2
+openpyxl>=3.1
+PyMySQL>=1.1
+Django>=5.0
+djangorestframework>=3.15
+scikit-learn>=1.5
+Flask>=3.0
